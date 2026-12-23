@@ -1,7 +1,7 @@
 process AUTOCYCLER {
     tag "${pair_id}"
     errorStrategy 'ignore'
-    publishDir "${params.output}", mode: 'copy', pattern: "${pair_id}*"
+    publishDir "${params.output}", mode: 'copy'
    
 
     input:
