@@ -6,6 +6,8 @@ Add notes under **[Unreleased]** as you work; `./release.sh X.Y.Z` turns them in
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-23
+
 Complete rewrite of the pipeline. Runs that worked with v1 need new options (see README).
 
 ### Added
