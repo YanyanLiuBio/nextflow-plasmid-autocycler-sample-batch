@@ -1,0 +1,3 @@
+sample_id,length
+test_data/fastq_longplex/BC_01.trimmed,2000
+test_data/fastq_longplex/BC_02.trimmed,2000

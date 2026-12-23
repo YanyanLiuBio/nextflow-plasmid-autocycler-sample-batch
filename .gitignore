@@ -1,6 +1,19 @@
+# Nextflow
 work/
 .nextflow/
-.nextflow*
+.nextflow.log*
+.nextflow.pid
+
+# Run outputs (keep results out of the repo)
 output/
-docker2/
-info/
+output_*/
+test_output/
+ci_output/
+*_output/
+
+# Local junk
+.DS_Store
+__MACOSX/
+__pycache__/
+*.pyc
+nohup.out

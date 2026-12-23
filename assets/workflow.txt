@@ -1,0 +1,36 @@
+digraph nextflow_pipeline {
+    rankdir=TB
+    node [fontname=Helvetica, shape=ellipse, style=filled]
+
+    /* Data nodes */
+    FASTQ [fillcolor=lightblue]
+    LENGTHS [label="lengths CSV\n(optional)", fillcolor=lightblue]
+    GENOME_SIZE [label="genome size", fillcolor=lightgreen]
+    DRAFT [label="Autocycler\nconsensus", fillcolor=lightgreen]
+    POLISHED [label="polished\nFASTA", fillcolor=lightgreen]
+    FINAL [label="final FASTA", fillcolor=gold]
+    GBK [label="GenBank", fillcolor=lightgreen]
+    BAM [fillcolor=lightgreen]
+    DEPTH [fillcolor=lightgreen]
+    REPORT [label="assembly report", fillcolor=gold]
+    ASM_REPORT [label="assembler\nsummary", fillcolor=gold]
+
+    /* Process nodes */
+    node [shape=box, style=rounded]
+
+    FASTQ -> NANOSTAT -> GENOME_SIZE
+    LENGTHS -> GENOME_SIZE
+    FASTQ -> AUTOCYCLER
+    GENOME_SIZE -> AUTOCYCLER -> DRAFT
+    AUTOCYCLER -> ASSEMBLER_SUMMARY -> ASM_REPORT
+    FASTQ -> MEDAKA
+    DRAFT -> MEDAKA -> POLISHED
+    POLISHED -> FIX_START -> FINAL
+    FINAL -> PLANNOTATE -> GBK -> PLASMIDMAP
+    FASTQ -> MINIMAP2
+    FINAL -> MINIMAP2
+    MINIMAP2 -> BAM -> PYSAMSTATS
+    FINAL -> PYSAMSTATS
+    MINIMAP2 -> DEPTH -> PLOT_COVERAGE
+    FINAL -> REPORT
+}
