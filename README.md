@@ -85,6 +85,21 @@ nextflow run main.nf -profile awsbatch --run 20260903 --dev -bg -resume
 nextflow run main.nf -profile awsbatch --run 20260903 --dev --dev_samples 4 -bg -resume   # first 4 samples
 ```
 
+### Batching samples
+
+The per-sample steps run several samples one after another in each job: 24 by default (`--batch_size`). For plasmids each tool finishes in seconds, so with one job per sample most of each AWS Batch job is overhead (queueing, container start, S3 copies). In a test run, NANOSTAT ran for 1 s in a 101 s job and Autocycler for 39 s in a 150 s job. With batches of 24, a 385-sample run needs 17 jobs per step instead of 385.
+
+```bash
+nextflow run main.nf -profile awsbatch --run 20260903 -bg -resume                    # 24 per job
+nextflow run main.nf -profile awsbatch --run 20260903 --batch_size 1 -bg -resume     # one job per sample
+```
+
+- The batched steps are BAM_TO_FASTQ, NANOSTAT, AUTOCYCLER, MEDAKA, FIX_START, MINIMAP2, PYSAMSTATS, PLOT_COVERAGE and PLANNOTATE. Job size (CPUs, memory) is the same as for one sample, so a batch of 24 Autocycler runs takes about 24 times as long as one.
+- Outputs, file names and the assembly report are the same as with `--batch_size 1`.
+- A failed sample does not stop its batch: NanoStat, Autocycler, Medaka and pLannotate failures are logged in the job's `.command.err` ("… failed for <sample>") and the sample is reported as failed.
+- With `--batch_size` above 1, samples are sorted by name and each step waits until all samples of the previous step are done, so batches are the same on every run and `-resume` reuses them. Changing `--batch_size` starts those steps again.
+- If an Autocycler batch is killed for running out of memory, the whole batch is retried once with twice the memory.
+
 Test data set (Nanopore):
 
 ```bash
@@ -110,6 +125,7 @@ Samples listed here use this size; all others use the read N50. Supplying sizes 
 | Parameter | Default | Description |
 |---|---|---|
 | `--run` | set in config | Run name; names the assembly report and sets the default `--input` and `--outdir` |
+| `--batch_size` | `24` | Samples per job for the per-sample steps; `1` = one job per sample (see *Batching samples*) |
 | `--dev` | `false` | Run only the first `--dev_samples` samples (by name); results go to `<outdir>_dev` |
 | `--dev_samples` | `2` | Number of samples in dev mode |
 | `--analysis` | `plasmid_assembly` | Analysis folder under the run in `s3://seqwell-analysis` (`awsbatch` only) |

@@ -3,24 +3,31 @@
 // Part of nextflow-plasmid-autocycler; see LICENSE for the full GPL-3.0 text.
 
 process FIX_START {
-    tag "${sample_id}"
+    // One task handles a batch of samples (--batch_size; 1 = one sample per task)
+    tag { def ids = [sample_ids].flatten(); ids.size() > 1 ? "${ids[0]} +${ids.size() - 1}" : ids[0] }
     publishDir "${params.outdir}/assembled_fasta", mode: 'copy', pattern: '*.fasta'
 
     input:
       // Staged in separate folders: for PacBio (no polishing) both are the same file.
-      tuple val(sample_id), path(polished, stageAs: 'polished/*'), path(autocycler_fa, stageAs: 'autocycler/*')
+      tuple val(sample_ids), path(polished, stageAs: 'polished/*'), path(autocycler_fa, stageAs: 'autocycler/*')
 
     output:
-      tuple val(sample_id), path("${sample_id}.final.fasta"), emit: fasta
+      path("*.final.fasta"), emit: fasta
 
     script:
     // Rotate/orient each circular contig to a reproducible start (see bin/fix_start.py).
+    def ids = [sample_ids].flatten()
+    def polished_list = polished instanceof Collection ? (polished as List) : [polished]
+    def autocycler_fa_list = autocycler_fa instanceof Collection ? (autocycler_fa as List) : [autocycler_fa]
     """
-    fix_start.py ${polished} ${autocycler_fa} ${sample_id}.final.fasta
+    ${[ids, polished_list, autocycler_fa_list].transpose().collect { id, pol, auto -> "fix_start.py '${pol}' '${auto}' '${id}.final.fasta'" }.join('\n')}
     """
 
     stub:
+    def ids = [sample_ids].flatten()
+    def polished_list = polished instanceof Collection ? (polished as List) : [polished]
+    def autocycler_fa_list = autocycler_fa instanceof Collection ? (autocycler_fa as List) : [autocycler_fa]
     """
-    fix_start.py ${polished} ${autocycler_fa} ${sample_id}.final.fasta
+    ${[ids, polished_list, autocycler_fa_list].transpose().collect { id, pol, auto -> "fix_start.py '${pol}' '${auto}' '${id}.final.fasta'" }.join('\n')}
     """
 }

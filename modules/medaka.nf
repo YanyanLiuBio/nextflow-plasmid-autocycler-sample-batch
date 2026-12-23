@@ -3,33 +3,41 @@
 // Part of nextflow-plasmid-autocycler; see LICENSE for the full GPL-3.0 text.
 
 process MEDAKA {
-    tag "${sample_id}"
-    errorStrategy 'ignore'
+    // One task handles a batch of samples (--batch_size; 1 = one sample per task)
+    tag { def ids = [sample_ids].flatten(); ids.size() > 1 ? "${ids[0]} +${ids.size() - 1}" : ids[0] }
+    // A sample whose Medaka fails gets no final assembly and is reported as failed
     publishDir "${params.outdir}/medaka", mode: 'copy', pattern: '*.fasta'
 
     input:
-      tuple val(sample_id), path(fq), path(draft)
+      tuple val(sample_ids), path(fqs), path(drafts)
 
     output:
-      tuple val(sample_id), path("${sample_id}_medaka.fasta"), emit: fasta
+      path("*_medaka.fasta"), emit: fasta, optional: true
 
     script:
     // Polish the Autocycler consensus with all reads for the sample.
     // Medaka picks the basecaller model from the read headers when available;
     // set --medaka_model to override.
     def model = params.medaka_model ? "-m ${params.medaka_model}" : ''
+    def ids = [sample_ids].flatten()
+    def fqs_list = fqs instanceof Collection ? (fqs as List) : [fqs]
+    def drafts_list = drafts instanceof Collection ? (drafts as List) : [drafts]
+    def calls = [ids, fqs_list, drafts_list].transpose().collect { id, fq, draft -> "medaka_one '${id}' '${fq}' '${draft}' || echo 'Medaka failed for ${id}' >&2" }.join('\n')
     """
-    medaka_consensus \\
-        -i ${fq} \\
-        -d ${draft} \\
-        -o medaka_out \\
-        -t ${task.cpus} ${model}
+    medaka_one() {
+        local sid=\$1 fq=\$2 draft=\$3
+        medaka_consensus -i "\$fq" -d "\$draft" -o "medaka_\$sid" -t ${task.cpus} ${model} || return 1
+        cp "medaka_\$sid/consensus.fasta" "\${sid}_medaka.fasta" || return 1
+        rm -rf "medaka_\$sid"
+    }
 
-    cp medaka_out/consensus.fasta ${sample_id}_medaka.fasta
+    ${calls}
     """
 
     stub:
+    def ids = [sample_ids].flatten()
+    def drafts_list = drafts instanceof Collection ? (drafts as List) : [drafts]
     """
-    sed 's/^>\\([^ ]*\\).*/>\\1/' ${draft} > ${sample_id}_medaka.fasta
+    ${[ids, drafts_list].transpose().collect { id, draft -> "sed 's/^>\\([^ ]*\\).*/>\\1/' '${draft}' > '${id}_medaka.fasta'" }.join('\n')}
     """
 }

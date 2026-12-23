@@ -3,22 +3,26 @@
 // Part of nextflow-plasmid-autocycler; see LICENSE for the full GPL-3.0 text.
 
 process PLOT_COVERAGE {
-    tag "${sample_id}"
-    publishDir path: "${params.outdir}/COVERAGE", pattern: '*.png', mode: 'copy' 
+    // One task handles a batch of samples (--batch_size; 1 = one sample per task)
+    tag { def ids = [sample_ids].flatten(); ids.size() > 1 ? "${ids[0]} +${ids.size() - 1}" : ids[0] }
+    publishDir path: "${params.outdir}/COVERAGE", pattern: '*.png', mode: 'copy'
 
     input:
-      tuple val(sample_id), path(depth_csv)
+      tuple val(sample_ids), path(depth_csvs)
 
     output:
-      tuple val(sample_id), path("${sample_id}_depth_plot.png")
+      path("*_depth_plot.png")
 
     script:
-      """
-      plot_depth.py ${sample_id} ${depth_csv}
-      """
+    def ids = [sample_ids].flatten()
+    def depth_csvs_list = depth_csvs instanceof Collection ? (depth_csvs as List) : [depth_csvs]
+    """
+    ${[ids, depth_csvs_list].transpose().collect { id, csv -> "plot_depth.py '${id}' '${csv}'" }.join('\n')}
+    """
 
     stub:
+    def ids = [sample_ids].flatten()
     """
-    touch ${sample_id}_depth_plot.png
+    ${ids.collect { id -> "touch '${id}_depth_plot.png'" }.join('\n')}
     """
 }

@@ -17,17 +17,41 @@ include { PLANNOTATE }    from './modules/plannotate.nf'
 include { PLASMIDMAP }    from './modules/plasmidMap.nf'
 include { ASSEMBLY_REPORT } from './modules/assembly_report.nf'
 
+// ---- Batching (--batch_size) ----
+// Each per-sample process takes a batch: [[sample_ids], [file_a, ...], [file_b, ...]].
+// --batch_size 1 (default): one sample per task, sent on as soon as it is ready.
+// --batch_size N > 1: samples are sorted by name and grouped N per task. The sort waits
+// for all samples of a step, so batches are the same on every run and -resume works.
+def batched(ch) {
+    def n = params.batch_size as int
+    if (n <= 1) {
+        return ch.map { item -> item.collect { x -> [x] } }
+    }
+    return ch
+        .toSortedList { a, b -> a[0] <=> b[0] }
+        .flatMap { items -> items.collate(n).collect { group -> group.transpose() } }
+}
+
+// Batched outputs are named <sample_id><suffix>: turn them back into [sample_id, file]
+def bySample(ch, String suffix) {
+    return ch.flatten().map { f -> tuple(f.name.substring(0, f.name.length() - suffix.length()), f) }
+}
+
 workflow {
 
     // ---- Validate parameters ----
     if (!params.input)  { error "Missing required parameter: --input (folder of FASTQ/BAM files, or a glob such as 'reads/*.fastq.gz')" }
     if (!params.outdir) { error "Missing required parameter: --outdir" }
     if (!params.run)    { error "Missing required parameter: --run (label used to name the assembly report)" }
+    if (!((params.batch_size as String).isInteger() && (params.batch_size as int) >= 1)) {
+        error "Invalid --batch_size '${params.batch_size}': use a whole number of 1 or more"
+    }
     if (!(params.platform in ['ont', 'pacbio_hifi'])) {
         error "Invalid --platform '${params.platform}': use 'ont' (Nanopore) or 'pacbio_hifi' (PacBio HiFi)"
     }
     def is_pacbio = params.platform == 'pacbio_hifi'
     log.info "Platform: ${params.platform}" + (is_pacbio ? " (Medaka polishing skipped; minimap2 map-hifi)" : " (Medaka polishing; minimap2 map-ont)")
+    if ((params.batch_size as int) > 1) { log.info "Batching: up to ${params.batch_size} samples per task" }
 
     // --input may be a folder or a glob; FASTQ (optionally gzipped) or unaligned BAM
     def input_ext = /\.(fastq|fq)(\.gz)?$|\.bam$/
@@ -66,15 +90,15 @@ workflow {
         bam: f.name.endsWith('.bam')
         fastq: true
     }
-    BAM_TO_FASTQ( branched.bam )
-    reads_ch = branched.fastq.mix(BAM_TO_FASTQ.out)
+    BAM_TO_FASTQ( batched(branched.bam) )
+    reads_ch = branched.fastq.mix( bySample(BAM_TO_FASTQ.out, '.fastq.gz') )
 
-    NANOSTAT( reads_ch )
+    NANOSTAT( batched(reads_ch) )
 
     // ---- Genome size for Autocycler: --lengths CSV if given, otherwise read N50 ----
     // N50 is -1 when NanoStat reported none, so it can be told apart from
     // samples that only appear in the --lengths CSV (those have null and are dropped).
-    n50_ch = NANOSTAT.out.n50
+    n50_ch = bySample(NANOSTAT.out.n50, '_n50.csv')
         .map { sample_id, csv ->
             def fields = csv.readLines()[1].tokenize(',')
             def n50 = fields.size() > 1 ? fields[1].trim() : ''
@@ -108,35 +132,35 @@ workflow {
     }
 
     // ---- Assemble, polish, standardise start ----
-    AUTOCYCLER( reads_ch.join(size_ok_ch.map { sample_id, size, source -> tuple(sample_id, size) }) )
+    AUTOCYCLER( batched(reads_ch.join(size_ok_ch.map { sample_id, size, source -> tuple(sample_id, size) })) )
+    autocycler_fa_ch = bySample(AUTOCYCLER.out.fasta, '_autocycler.fasta')
 
     ASSEMBLER_SUMMARY( AUTOCYCLER.out.summary.collect() )
 
     // Medaka is Nanopore-only. HiFi reads are accurate enough that the
     // Autocycler consensus is used directly.
     if (is_pacbio) {
-        polished_ch = AUTOCYCLER.out.fasta
+        polished_ch = autocycler_fa_ch
     } else {
-        MEDAKA( reads_ch.join(AUTOCYCLER.out.fasta) )
-        polished_ch = MEDAKA.out.fasta
+        MEDAKA( batched(reads_ch.join(autocycler_fa_ch)) )
+        polished_ch = bySample(MEDAKA.out.fasta, '_medaka.fasta')
     }
 
-    FIX_START( polished_ch.join(AUTOCYCLER.out.fasta) )
-
-    final_ch = FIX_START.out.fasta
+    FIX_START( batched(polished_ch.join(autocycler_fa_ch)) )
+    final_ch = bySample(FIX_START.out.fasta, '.final.fasta')
 
     // ---- QC and annotation on the final assembly ----
-    MINIMAP2( reads_ch.join(final_ch) )
-    PYSAMSTATS( MINIMAP2.out.bam.join(final_ch) )
-    PLOT_COVERAGE( MINIMAP2.out.depth )
-    PLANNOTATE( final_ch )
+    MINIMAP2( batched(reads_ch.join(final_ch)) )
+    PYSAMSTATS( batched(bySample(MINIMAP2.out.bam, '.bam').join(final_ch)) )
+    PLOT_COVERAGE( batched(bySample(MINIMAP2.out.depth, '.depth.csv')) )
+    PLANNOTATE( batched(final_ch) )
     PLASMIDMAP( PLANNOTATE.out.flatten().collect() )
 
     // ---- Assembly report: one row per contig, plus one row per failed sample ----
     ASSEMBLY_REPORT(
         inputs_ch.map { sample_id, f -> "${sample_id}\t${f.name}" }.collectFile(name: 'inputs.tsv', newLine: true),
         size_ch.map { sample_id, size, source -> "${sample_id}\t${size}\t${source}" }.collectFile(name: 'sizes.tsv', newLine: true),
-        AUTOCYCLER.out.fasta.map { sample_id, fa -> fa }.collect().ifEmpty([]),
+        autocycler_fa_ch.map { sample_id, fa -> fa }.collect().ifEmpty([]),
         final_ch.map { sample_id, fa -> fa }.collect().ifEmpty([])
     )
 }

@@ -3,23 +3,27 @@
 // Part of nextflow-plasmid-autocycler; see LICENSE for the full GPL-3.0 text.
 
 process BAM_TO_FASTQ {
-    tag "${sample_id}"
+    // One task handles a batch of samples (--batch_size; 1 = one sample per task)
+    tag { def ids = [sample_ids].flatten(); ids.size() > 1 ? "${ids[0]} +${ids.size() - 1}" : ids[0] }
 
     input:
-      tuple val(sample_id), path(bam)
+      tuple val(sample_ids), path(bams)
 
     output:
-      tuple val(sample_id), path("${sample_id}.fastq.gz")
+      path("*.fastq.gz")
 
     script:
     // PacBio delivers reads as unaligned BAM (e.g. hifi_reads.bam); convert to FASTQ.
+    def ids = [sample_ids].flatten()
+    def bams_list = bams instanceof Collection ? (bams as List) : [bams]
     """
     set -o pipefail
-    samtools fastq -@ ${task.cpus} ${bam} | gzip > ${sample_id}.fastq.gz
+    ${[ids, bams_list].transpose().collect { id, bam -> "samtools fastq -@ ${task.cpus} '${bam}' | gzip > '${id}.fastq.gz'" }.join('\n')}
     """
 
     stub:
+    def ids = [sample_ids].flatten()
     """
-    echo "@r1" | gzip > ${sample_id}.fastq.gz
+    ${ids.collect { id -> "echo '@r1' | gzip > '${id}.fastq.gz'" }.join('\n')}
     """
 }
