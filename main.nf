@@ -17,6 +17,73 @@ include { PLANNOTATE }    from './modules/plannotate.nf'
 include { PLASMIDMAP }    from './modules/plasmidMap.nf'
 include { ASSEMBLY_REPORT } from './modules/assembly_report.nf'
 
+// ---- Sample selection ----
+// Sample ID from a sample-sheet entry: the file name without folder or read-file ending,
+// so "reads/BC_01.trimmed.fastq.gz", "reads/BC_01.trimmed" and "BC_01.trimmed" all match.
+def sheetId(String s) {
+    return s.trim().tokenize('/')[-1].replaceFirst(/\.(fastq|fq)(\.gz)?$|\.bam$/, '')
+}
+
+// Read a sample sheet / lengths CSV: header with sample_id and optionally length (or genome_size).
+// Returns [sample_id: length or null], in file order. Blank length = use read N50.
+def readSampleSheet(path, String what) {
+    def lines = file(path, checkIfExists: true).readLines().findAll { line -> line.trim() && !line.startsWith('#') }
+    if (!lines) { error "${what} '${path}' is empty" }
+    def header = lines[0].split(',', -1).collect { col -> col.trim().toLowerCase() }
+    def id_col = header.indexOf('sample_id')
+    def len_col = header.indexOf('length') >= 0 ? header.indexOf('length') : header.indexOf('genome_size')
+    if (id_col < 0) { error "${what} '${path}' needs a 'sample_id' column (found: ${header.join(', ')})" }
+    def sheet = [:]
+    lines.drop(1).eachWithIndex { line, i ->
+        def cols = line.split(',', -1).collect { col -> col.trim() }
+        def id = cols.size() > id_col ? sheetId(cols[id_col]) : ''
+        if (!id) { return }
+        def len_txt = (len_col >= 0 && cols.size() > len_col) ? cols[len_col] : ''
+        if (len_txt && !len_txt.isNumber()) { error "${what} '${path}' line ${i + 2}: length '${len_txt}' is not a number (leave it blank to use the read N50)" }
+        if (sheet.containsKey(id)) { error "${what} '${path}': sample '${id}' is listed more than once" }
+        sheet[id] = len_txt ? (len_txt as Double).intValue() : null
+    }
+    if (!sheet) { error "${what} '${path}' lists no samples" }
+    return sheet
+}
+
+// Up to 10 names for a log line
+def shortList(List items) {
+    return items.size() <= 10 ? items.join(', ') : items.take(10).join(', ') + ", ... (${items.size()} in total)"
+}
+
+// Choose the samples to run: drop empty files and, with --samplesheet, samples not on
+// the sheet; then apply --dev. (unclassified reads are dropped when the files are read.)
+def selectSamples(List samples, Map sheet) {
+    // Two files for one sample (e.g. reads.bam and reads.fastq.gz) would be mixed up downstream
+    def dups = samples.groupBy { item -> item[0] }.findAll { _id, files -> files.size() > 1 }
+    if (dups) {
+        error "More than one input file per sample: " +
+              dups.collect { id, files -> "${id} (${files.collect { item -> item[1].name }.join(', ')})" }.join('; ') +
+              ". Keep one file per sample in --input."
+    }
+    def kept = samples.sort { item -> item[0] }
+
+    def empty = kept.findAll { _id, f -> f.size() == 0 }
+    if (empty) { log.warn "Skipping ${empty.size()} empty input file(s): ${shortList(empty*.getAt(0))}" }
+    kept = kept - empty
+
+    if (sheet != null) {
+        def not_listed = kept.findAll { id, _f -> !sheet.containsKey(id) }
+        if (not_listed) { log.info "Not in --samplesheet, skipped: ${not_listed.size()} sample(s) (${shortList(not_listed*.getAt(0))})" }
+        kept = kept - not_listed
+        log.info "Sample sheet: running ${kept.size()} of ${sheet.size()} listed sample(s)"
+    }
+
+    if (params.dev) {
+        def before = kept.size()
+        kept = kept.take(params.dev_samples as int)
+        log.warn "Dev mode: running ${kept.size()} of ${before} samples (${kept.collect { item -> item[0] }.join(', ')})"
+    }
+    if (!kept) { log.warn "No samples left to run (check --input and --samplesheet)" }
+    return kept
+}
+
 // ---- Batching (--batch_size) ----
 // Each per-sample process takes a batch: [[sample_ids], [file_a, ...], [file_b, ...]].
 // --batch_size 1 (default): one sample per task, sent on as soon as it is ready.
@@ -46,6 +113,9 @@ workflow {
     if (!((params.batch_size as String).isInteger() && (params.batch_size as int) >= 1)) {
         error "Invalid --batch_size '${params.batch_size}': use a whole number of 1 or more"
     }
+    if (params.samplesheet && params.lengths) {
+        error "Use --samplesheet or --lengths, not both (--samplesheet can hold the lengths too)"
+    }
     if (!(params.platform in ['ont', 'pacbio_hifi'])) {
         error "Invalid --platform '${params.platform}': use 'ont' (Nanopore) or 'pacbio_hifi' (PacBio HiFi)"
     }
@@ -60,30 +130,33 @@ workflow {
         pattern = pattern.replaceAll('/+$', '') + '/*.{fastq,fq,fastq.gz,fq.gz,bam}'
     }
 
-    inputs_ch = Channel
+    // Optional sample sheet: only these samples run; its lengths (if filled in) set the genome size
+    def sheet = params.samplesheet ? readSampleSheet(params.samplesheet, '--samplesheet') : null
+    def sizes = sheet ?: (params.lengths ? readSampleSheet(params.lengths, '--lengths') : [:])
+    def size_label = params.samplesheet ? 'samplesheet' : 'lengths_csv'
+
+    files_ch = Channel
         .fromPath(pattern, checkIfExists: true)
         .map { f -> tuple(f.name.replaceFirst(input_ext, ''), f) }
-        .filter { sample_id, f ->
-            def ok = f.size() > 0
-            if (!ok) { log.warn "Skipping ${sample_id}: input file is empty" }
-            ok
+
+    all_ch = files_ch
+        .filter { sample_id, _f ->
+            // Reads the demultiplexer could not assign to a barcode are never assembled
+            def unclassified = sample_id.toLowerCase().startsWith('unclassified')
+            if (unclassified) { log.info "Skipping ${sample_id}: unclassified reads" }
+            !unclassified
         }
+
+    inputs_ch = all_ch.toList().flatMap { samples -> selectSamples(samples, sheet) }
+
+    // Samples on the sheet with no read file: reported as failed in the assembly report
+    missing_ch = sheet == null ? Channel.empty() : files_ch
+        .map { sample_id, _f -> sample_id }
         .toList()
-        .flatMap { samples ->
-            // Two files for one sample (e.g. reads.bam and reads.fastq.gz) would be mixed up downstream
-            def dups = samples.groupBy { it[0] }.findAll { id, files -> files.size() > 1 }
-            if (dups) {
-                error "More than one input file per sample: " +
-                      dups.collect { id, files -> "${id} (${files.collect { it[1].name }.join(', ')})" }.join('; ') +
-                      ". Keep one file per sample in --input."
-            }
-            // --dev: keep only the first --dev_samples samples (by name) for a quick test
-            def kept = samples.sort { it[0] }
-            if (params.dev) {
-                kept = kept.take(params.dev_samples as int)
-                log.warn "Dev mode: running ${kept.size()} of ${samples.size()} samples (${kept.collect { it[0] }.join(', ')})"
-            }
-            kept
+        .flatMap { found ->
+            def missing = sheet.keySet().findAll { sample_id -> !(sample_id in found) } as List
+            if (missing) { log.warn "In --samplesheet but no read file in --input: ${missing.join(', ')}" }
+            missing
         }
 
     branched = inputs_ch.branch { sample_id, f ->
@@ -95,9 +168,7 @@ workflow {
 
     NANOSTAT( batched(reads_ch) )
 
-    // ---- Genome size for Autocycler: --lengths CSV if given, otherwise read N50 ----
-    // N50 is -1 when NanoStat reported none, so it can be told apart from
-    // samples that only appear in the --lengths CSV (those have null and are dropped).
+    // ---- Read N50 per sample (-1 when NanoStat reported none) ----
     n50_ch = bySample(NANOSTAT.out.n50, '_n50.csv')
         .map { sample_id, csv ->
             def fields = csv.readLines()[1].tokenize(',')
@@ -105,29 +176,15 @@ workflow {
             tuple(sample_id, n50.isNumber() ? (n50 as Double).intValue() : -1)
         }
 
-    if (params.lengths) {
-        lengths_ch = Channel
-            .fromPath(params.lengths, checkIfExists: true)
-            .splitCsv(header: true)
-            .map { row ->
-                def len = row.length?.trim()
-                tuple(row.sample_id.trim(), len?.isNumber() ? (len as Double).intValue() : null)
-            }
-
-        size_ch = n50_ch
-            .join(lengths_ch, remainder: true)
-            .filter { sample_id, n50, length -> n50 != null }   // drop CSV rows with no FASTQ
-            .map { sample_id, n50, length ->
-                length ? tuple(sample_id, length, 'lengths_csv')
-                       : tuple(sample_id, n50 > 0 ? n50 : null, 'read_n50')
-            }
-    } else {
-        size_ch = n50_ch.map { sample_id, n50 -> tuple(sample_id, n50 > 0 ? n50 : null, 'read_n50') }
+    // Genome size: from --samplesheet / --lengths when filled in, otherwise the read N50
+    size_ch = n50_ch.map { sample_id, n50 ->
+        sizes[sample_id] ? tuple(sample_id, sizes[sample_id], size_label)
+                         : tuple(sample_id, n50 > 0 ? n50 : null, 'read_n50')
     }
 
     size_ok_ch = size_ch.filter { sample_id, size, source ->
         def ok = size != null && size >= 500
-        if (!ok) { log.warn "Skipping ${sample_id}: no usable genome size (N50 missing or < 500 bp, and no --lengths entry)" }
+        if (!ok) { log.warn "Skipping ${sample_id}: no usable genome size (read N50 missing or < 500 bp, and no length in --samplesheet/--lengths)" }
         ok
     }
 
@@ -158,7 +215,9 @@ workflow {
 
     // ---- Assembly report: one row per contig, plus one row per failed sample ----
     ASSEMBLY_REPORT(
-        inputs_ch.map { sample_id, f -> "${sample_id}\t${f.name}" }.collectFile(name: 'inputs.tsv', newLine: true),
+        inputs_ch.map { sample_id, f -> "${sample_id}\t${f.name}" }
+            .mix(missing_ch.map { sample_id -> "${sample_id}\tNA" })          // on the sheet, no read file
+            .collectFile(name: 'inputs.tsv', newLine: true),
         size_ch.map { sample_id, size, source -> "${sample_id}\t${size}\t${source}" }.collectFile(name: 'sizes.tsv', newLine: true),
         autocycler_fa_ch.map { sample_id, fa -> fa }.collect().ifEmpty([]),
         final_ch.map { sample_id, fa -> fa }.collect().ifEmpty([])

@@ -110,15 +110,26 @@ nextflow run main.nf -profile test -resume
 
 **`--input`** (default: a folder named after `--run`): a folder of read files, one file per sample, or a quoted glob such as `"reads/*.fastq.gz"`. Files ending `.fastq`, `.fq`, `.fastq.gz`, `.fq.gz` or `.bam` (unaligned BAM, as PacBio delivers HiFi reads) are accepted, and a folder may mix them. The sample ID is the file name without that ending (`BC_01.trimmed.fastq.gz` becomes `BC_01.trimmed`, `m84001.hifi_reads.bc2001.bam` becomes `m84001.hifi_reads.bc2001`). Each sample must have exactly one file: if a folder holds both `x.bam` and `x.fastq.gz`, the pipeline stops and says so. Local paths and `s3://` URIs both work.
 
-**`--lengths`** (optional): a CSV of expected plasmid sizes in bp:
+Files whose sample name starts with `unclassified` (any case), the reads the demultiplexer could not assign to a barcode, are always skipped.
+
+**`--samplesheet`** (optional): a CSV listing the samples to assemble, with an optional expected plasmid size in bp:
 
 ```csv
 sample_id,length
-BC_01.trimmed,2000
-BC_02.trimmed,2000
+barcode001.seqWell,6000
+barcode002.seqWell,
+barcode014.seqWell,
 ```
 
-Samples listed here use this size; all others use the read N50. Supplying sizes is recommended when you know them, because the N50 underestimates plasmid size whenever many reads are shorter than the full plasmid. In the included test data, for example, N50 was about 3.6 kb for a 6 kb plasmid. Autocycler uses the size to decide how many reads go into each subset, so a large underestimate means fewer reads per assembly. At typical plasmid depths this rarely matters, but it can for low-depth samples. Rows for samples with no FASTQ are ignored.
+- Only the listed samples run. Other files in `--input` (for example barcodes with only a few stray reads) are skipped, which saves running every step on them. The log says how many were skipped.
+- `sample_id` is the read file's name without `.fastq.gz`/`.bam`; a path or a file name also works (`reads/barcode001.seqWell.fastq.gz` matches `barcode001.seqWell`).
+- `length` is optional, and so is the column: leave it blank to use the read N50 for that sample. `genome_size` is accepted as the column name too.
+- A listed sample with no read file is reported as `failed: no reads file` in the assembly report.
+- Example: `test_data/samplesheet_ont.csv`.
+
+Supplying sizes is recommended when you know them, because the N50 underestimates plasmid size whenever many reads are shorter than the full plasmid. In the included test data, for example, N50 was about 3.6 kb for a 6 kb plasmid. Autocycler uses the size to decide how many reads go into each subset, so a large underestimate means fewer reads per assembly. At typical plasmid depths this rarely matters, but it can for low-depth samples.
+
+**`--lengths`** (optional, older): the same CSV format, but it only sets sizes: every sample in `--input` still runs. Use `--samplesheet` instead; the two cannot be combined.
 
 ## Parameters
 
@@ -132,7 +143,8 @@ Samples listed here use this size; all others use the read N50. Supplying sizes 
 | `--input` | `<run>`; `awsbatch`: `s3://seqwell-fastq/<run>_ONT/demuxed_fastq/*.fastq.gz` | Folder of FASTQ or unaligned BAM files, a glob, or an `s3://` prefix |
 | `--platform` | `ont` | `ont` (Nanopore) or `pacbio_hifi` (PacBio HiFi); see [Platforms](#platforms) |
 | `--outdir` | `output_<run>`; `awsbatch`: `s3://seqwell-analysis/<run>_ONT/<analysis>` | Output folder (local path or `s3://` URI) |
-| `--lengths` | none | CSV of expected plasmid sizes (`sample_id,length`) |
+| `--samplesheet` | none | CSV of samples to run (`sample_id`, optional `length`); others are skipped |
+| `--lengths` | none | Older: CSV of sizes only (`sample_id,length`), all samples run |
 | `--threads` | 2 | Threads per assembler job |
 | `--jobs` | 2 | Assembler jobs run in parallel. Autocycler requests `threads × jobs` CPUs |
 | `--assemblers` | `myloasm miniasm flye metamdbg plassembler` | Assemblers Autocycler runs, space-separated, in quotes |
@@ -194,8 +206,8 @@ Use the files in **`assembled_fasta/`** as the final result.
 | Column | Meaning |
 |---|---|
 | `sample_id`, `fastq` | Sample and its input file (FASTQ or BAM) |
-| `status` | `ok`, or the step that failed: `failed: no genome size`, `failed: autocycler`, `failed: medaka or fix_start` (`failed: fix_start` for PacBio) |
-| `genome_size_used`, `genome_size_source` | Size given to Autocycler and where it came from (`lengths_csv` or `read_n50`) |
+| `status` | `ok`, or the step that failed: `failed: no reads file` (on the sample sheet, no read file), `failed: no genome size`, `failed: autocycler`, `failed: medaka or fix_start` (`failed: fix_start` for PacBio) |
+| `genome_size_used`, `genome_size_source` | Size given to Autocycler and where it came from (`samplesheet`, `lengths_csv` or `read_n50`) |
 | `n_contigs` | Number of contigs in the final assembly |
 | `contig`, `length`, `circular` | One row per contig |
 

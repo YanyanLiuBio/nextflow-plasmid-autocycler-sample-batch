@@ -7,6 +7,7 @@ Write the run's assembly report: one row per contig of each final assembly,
 plus one row for each sample that failed, saying at which step.
 
 Status per sample, checked in this order:
+  failed: no reads file           listed in --samplesheet but no read file in --input
   failed: no genome size          no N50/--lengths size, or size < 500 bp
   failed: autocycler              Autocycler produced no consensus
   failed: medaka or fix_start     no final assembly (ONT)
@@ -14,7 +15,7 @@ Status per sample, checked in this order:
   ok                              one row per contig of <sample>.final.fasta
 
 Inputs:
-  --inputs  TSV  sample_id<TAB>fastq_name          (every input sample)
+  --inputs  TSV  sample_id<TAB>fastq_name          (every input sample; NA = no read file)
   --sizes   TSV  sample_id<TAB>size<TAB>source     (size may be 'null')
   --autocycler   <sample>_autocycler.fasta files   (samples Autocycler assembled)
   --final        <sample>.final.fasta files        (samples that finished)
@@ -86,7 +87,9 @@ def main():
         def failed(reason):
             rows.append([sample_id, fastq, f"failed: {reason}", gs, src, "0", "NA", "NA", "NA"])
 
-        if size is None or size < MIN_SIZE:
+        if fastq == "NA":
+            failed("no reads file")
+        elif size is None or size < MIN_SIZE:
             failed("no genome size")
         elif sample_id not in assembled:
             failed("autocycler")
