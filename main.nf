@@ -17,6 +17,13 @@ include { PLANNOTATE }    from './modules/plannotate.nf'
 include { PLASMIDMAP }    from './modules/plasmidMap.nf'
 include { ASSEMBLY_REPORT } from './modules/assembly_report.nf'
 
+// ---- On/off parameters ----
+// Command-line values can arrive as text ("false"), which Groovy treats as true;
+// read them the same way on every Nextflow version.
+def flag(value) {
+    return value instanceof Boolean ? value : (value as String).trim().toLowerCase() in ['true', 'yes', '1']
+}
+
 // ---- Sample selection ----
 // Sample ID from a sample-sheet entry: the file name without folder or read-file ending,
 // so "reads/BC_01.trimmed.fastq.gz", "reads/BC_01.trimmed" and "BC_01.trimmed" all match.
@@ -75,7 +82,7 @@ def selectSamples(List samples, Map sheet) {
         log.info "Sample sheet: running ${kept.size()} of ${sheet.size()} listed sample(s)"
     }
 
-    if (params.dev) {
+    if (flag(params.dev)) {
         def before = kept.size()
         kept = kept.take(params.dev_samples as int)
         log.warn "Dev mode: running ${kept.size()} of ${before} samples (${kept.collect { item -> item[0] }.join(', ')})"
@@ -104,6 +111,21 @@ def bySample(ch, String suffix) {
     return ch.flatten().map { f -> tuple(f.name.substring(0, f.name.length() - suffix.length()), f) }
 }
 
+// ---- QC: read mapping, per-base stats, depth plots, annotation and plasmid maps ----
+// Runs on the final assemblies; nothing downstream depends on it, so --qc false skips it.
+workflow QC {
+    take:
+    reads_ch    // [sample_id, reads]
+    final_ch    // [sample_id, final assembly]
+
+    main:
+    MINIMAP2( batched(reads_ch.join(final_ch)) )
+    PYSAMSTATS( batched(bySample(MINIMAP2.out.bam, '.bam').join(final_ch)) )
+    PLOT_COVERAGE( batched(bySample(MINIMAP2.out.depth, '.depth.csv')) )
+    PLANNOTATE( batched(final_ch) )
+    PLASMIDMAP( PLANNOTATE.out.flatten().collect() )
+}
+
 workflow {
 
     // ---- Validate parameters ----
@@ -122,6 +144,7 @@ workflow {
     def is_pacbio = params.platform == 'pacbio_hifi'
     log.info "Platform: ${params.platform}" + (is_pacbio ? " (Medaka polishing skipped; minimap2 map-hifi)" : " (Medaka polishing; minimap2 map-ont)")
     if ((params.batch_size as int) > 1) { log.info "Batching: up to ${params.batch_size} samples per task" }
+    if (!flag(params.qc)) { log.info "QC skipped (--qc false): no mapping, per-base stats, depth plots, annotation or plasmid maps" }
 
     // --input may be a folder or a glob; FASTQ (optionally gzipped) or unaligned BAM
     def input_ext = /\.(fastq|fq)(\.gz)?$|\.bam$/
@@ -206,12 +229,10 @@ workflow {
     FIX_START( batched(polished_ch.join(autocycler_fa_ch)) )
     final_ch = bySample(FIX_START.out.fasta, '.final.fasta')
 
-    // ---- QC and annotation on the final assembly ----
-    MINIMAP2( batched(reads_ch.join(final_ch)) )
-    PYSAMSTATS( batched(bySample(MINIMAP2.out.bam, '.bam').join(final_ch)) )
-    PLOT_COVERAGE( batched(bySample(MINIMAP2.out.depth, '.depth.csv')) )
-    PLANNOTATE( batched(final_ch) )
-    PLASMIDMAP( PLANNOTATE.out.flatten().collect() )
+    // ---- QC and annotation on the final assembly (--qc false skips them) ----
+    if (flag(params.qc)) {
+        QC( reads_ch, final_ch )
+    }
 
     // ---- Assembly report: one row per contig, plus one row per failed sample ----
     ASSEMBLY_REPORT(

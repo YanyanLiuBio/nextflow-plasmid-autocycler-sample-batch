@@ -9,9 +9,13 @@ Add notes under **[Unreleased]** as you work; `./release.sh X.Y.Z` turns them in
 Forked from nextflow-plasmid-autocycler v2.0.0 as nextflow-plasmid-autocycler-sample-batch.
 
 ### Added
+- `--qc` (default `true`): the QC steps on the final assemblies (minimap2, pysamstats, depth plots, pLannotate, plasmid maps) are grouped in a `QC` sub-workflow; `--qc false` skips them.
 - `--samplesheet` (optional CSV: `sample_id`, optional `length`): only the listed samples run, so barcodes with a few stray reads are not processed. A blank length uses the read N50; a listed sample with no read file is reported as `failed: no reads file`.
 - `unclassified` reads (sample names starting with `unclassified`, any case) are always skipped.
 - `--batch_size` (default 24): the per-sample steps run several samples one after another in each job, so a 385-sample run needs 17 jobs per step instead of 385. `--batch_size 1` gives one job per sample, as in nextflow-plasmid-autocycler. Outputs and the assembly report are unchanged; a failed sample does not stop its batch.
+
+### Fixed
+- `--dev false` and `--qc false` given on the command line are read as off on every Nextflow version (Nextflow 26 can pass them as the text "false", which counted as on).
 
 ## [2.0.0] - 2026-12-23
 
