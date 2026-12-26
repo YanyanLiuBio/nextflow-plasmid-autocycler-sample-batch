@@ -11,13 +11,16 @@
 # Keep nothing (not even spaces) after the backslash at the end of a line.
 
 input="test_data/fastq_ont/"
-outdir=test_ont_out
+outdir=test_ont_out_no_qc
 run=test
+batch_size=2
+
 
 
 nextflow run \
     main.nf \
     --run ${run} \
     --input "${input}" \
-    --outdir "$outdir" \
+    --outdir "${outdir}" \
+    --batch_size "${batch_size}" \
     -bg -resume
