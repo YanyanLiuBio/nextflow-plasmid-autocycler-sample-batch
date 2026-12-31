@@ -17,3 +17,5 @@ __MACOSX/
 __pycache__/
 *.pyc
 nohup.out
+nextflow_batch_ont*.sh
+test_data/samplesheet_ont_2*.csv
